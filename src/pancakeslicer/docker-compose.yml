@@ -1,0 +1,146 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # PancakeSlicer 0.5.14 is a self-hosted
+    # 3D-printing slicer with a web UI
+    # (OrcaSlicer engine, flat and experimental
+    # non-planar slicing). Open
+    # http://<NAS>:19056 after install and sign
+    # in with the generated access token
+    # described below. Packaged unmodified from
+    # the upstream image
+    # zimengxiong/pancakeslicer:0.5.14 (version-
+    # pinned for amd64 and arm64, verified from
+    # the Docker Hub API), not latest. Licence:
+    # AGPL-3.0-only (upstream LICENSE bundled
+    # verbatim as upstream-LICENSE.txt; the
+    # image also carries its corresponding
+    # source archive). PancakeSlicer is a
+    # project of its upstream authors and the
+    # name is not used to endorse this package.
+    image: zimengxiong/pancakeslicer:0.5.14
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # One mount: the app data folder's data/ is
+    # /data in the container. It holds library/
+    # (projects, models, profiles, preferences),
+    # jobs/ (slice jobs and cache) and access-
+    # token.txt (the generated access token,
+    # mode 600). Privacy: projects, models,
+    # profiles, preferences, jobs and the token
+    # live only in this folder; deleting the app
+    # data folder deletes them together. Treat
+    # the folder and its backups as private.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+    # Web UI on port 19056 (6868 inside the
+    # container, the only published port). Sign-
+    # in uses one shared access token (see
+    # below); there is no user account and no
+    # default password, and everyone who has the
+    # token has full access, so treat it like a
+    # password. Keep port 19056 on a trusted LAN
+    # only, never expose it directly to the
+    # internet or through port forwarding, and
+    # reach it from outside only through a VPN.
+    ports:
+      - "19056:6868"
+    # No secret is written in this file. Sending
+    # prints to printers is disabled
+    # (ORCA_WEB_PRINTER_NETWORK=off): this
+    # package cannot discover, connect to or
+    # send jobs to Bambu Lab, Klipper/Moonraker,
+    # OctoPrint, PrusaLink, Duet or other
+    # printers; slice here and download the
+    # G-code to print it yourself. The update
+    # check is disabled (empty
+    # ORCA_WEB_RELEASE_FEED) and there is no
+    # telemetry, so the server makes no outgoing
+    # requests of its own; the only network
+    # traffic is the browser you connect
+    # yourself, links you choose to open, and a
+    # model file fetched from a URL only when
+    # you explicitly use import-from-URL.
+    # Slicing is heavy work: upstream's example
+    # reserves 8 GB of memory, so this package
+    # runs one slice at a time
+    # (ORCA_WEB_MAX_JOBS=1) and a NAS with at
+    # least 4 GB of free RAM is recommended;
+    # large or non-planar models can take
+    # minutes and much more memory. Non-planar
+    # slicing is experimental upstream: always
+    # review the G-code preview and supervise
+    # non-planar prints.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - ORCA_WEB_PRINTER_NETWORK=off
+      - ORCA_WEB_MAX_JOBS=1
+      - ORCA_WEB_RELEASE_FEED=
+      - PANCAKE_STAGE_CACHE_MAX_MB=1024
+    # The image is a scratch image with no
+    # shell, so a small Node wrapper (Node is
+    # bundled in the image) runs first: on first
+    # start only it generates a random access
+    # token into /data/access-token.txt (mode
+    # 600, via a temporary file so a failed
+    # start cannot leave an empty one) and hands
+    # it to the server as its bearer token. Read
+    # the token with the TOS file manager and
+    # paste it into the web UI sign-in prompt.
+    # The token is never printed to the log. The
+    # wrapper forwards stop signals to the
+    # server.
+    entrypoint:
+      - /usr/bin/node
+      - -e
+      - |
+        const fs=require('fs'),crypto=require('crypto'),{spawn}=require('child_process');
+        const f='/data/access-token.txt';let t='';
+        try{t=fs.readFileSync(f,'utf8').trim()}catch(e){}
+        if(!t){t=crypto.randomBytes(24).toString('hex');fs.writeFileSync(f+'.tmp',t+'\n',{mode:0o600});fs.renameSync(f+'.tmp',f);}
+        process.env.ORCA_WEB_BEARER_TOKEN=t;
+        const c=spawn('/app/engine/orca-webapp-server',[],{stdio:'inherit',env:process.env});
+        for(const s of ['SIGTERM','SIGINT'])process.on(s,()=>c.kill(s));
+        c.on('exit',(code,sig)=>process.exit(sig?(sig==='SIGTERM'?143:130):(code??1)));
+    # Runs as the unprivileged user 65532:65532
+    # from the first process, the same user the
+    # upstream image declares (USER
+    # 65532:65532); there is no root phase. The
+    # app only writes in the app data folder;
+    # the program files are world-readable. The
+    # app data folder must be writable by uid
+    # 65532 and gid 65532. No privileged mode,
+    # host networking or devices are used.
+    user: "65532:65532"
+    # Real probe: the server's own /api/healthz
+    # endpoint reports engine and catalog state
+    # and needs no credential. It only talks to
+    # 127.0.0.1 inside the container. First
+    # start loads the printer/filament catalog
+    # and takes longer, hence the generous start
+    # period.
+    healthcheck:
+      test: ["CMD", "/usr/bin/node", "-e", "fetch('http://127.0.0.1:6868/api/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
+    # Third-party API disclosure: this package
+    # sends no telemetry and the update check is
+    # disabled, and printer network access is
+    # off, so the server makes no outgoing
+    # requests of its own and works offline on
+    # your LAN; the only network traffic is the
+    # browser you connect to port 19056
+    # yourself, links you choose to open, and a
+    # model file fetched from a URL only when
+    # you explicitly use import-from-URL. Sign-
+    # in is one shared generated access token:
+    # keep the port on a trusted LAN only and
+    # never expose it directly to the internet.
+
+x-app-meta:
+  web:
+    port: 19056
+    protocol: http
